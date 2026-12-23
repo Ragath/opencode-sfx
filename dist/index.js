@@ -34,7 +34,7 @@ const SUPPORTED_AUDIO_EXTENSIONS = new Set([".ogg", ".wav", ".mp3"]);
 const ACTIVE_INSTANCES_KEY = Symbol.for("opencode-sfx.active-instances");
 const activeInstances = globalThis[ACTIVE_INSTANCES_KEY] ??= new Set();
 const ACTIVE_PLAYER_KEY = Symbol.for("opencode-sfx.active-player");
-const sharedPlayerState = globalThis[ACTIVE_PLAYER_KEY] ??= { current: null };
+const sharedPlayerState = globalThis[ACTIVE_PLAYER_KEY] ??= { current: null, event: null };
 // prompt.submit arrives just before session.created for a new session's
 // first prompt; hold the prompt sound briefly so sessionCreated can win.
 const PROMPT_SUBMIT_HOLD_MS = 200;
@@ -496,12 +496,16 @@ export const WarcraftSfxPlugin = Plugin.define({
             // instance is playing so sounds never overlap or duplicate — except
             // notification: a fast execution failure lands while the promptSubmit
             // clip is still playing, and dropping the error sound is worse than
-            // cutting the prompt clip off.
+            // cutting the prompt clip off. Never preempt a notification with
+            // another notification: every instance receives the same failure, so
+            // the first instance's clip must win and the rest skip.
             if (sharedPlayerState.current) {
-                if (eventName === "notification") {
+                if (eventName === "notification" &&
+                    sharedPlayerState.event !== "notification") {
                     debugPlay("preempt notification");
                     sharedPlayerState.current.kill();
                     sharedPlayerState.current = null;
+                    sharedPlayerState.event = null;
                 }
                 else {
                     debugPlay(`skip ${eventName} busy`);
@@ -527,10 +531,12 @@ export const WarcraftSfxPlugin = Plugin.define({
             });
             spawnedPlayer = child;
             sharedPlayerState.current = child;
+            sharedPlayerState.event = eventName;
             debugPlay(`play ${eventName} ${basename(soundPath)}`);
             const clearActivePlayer = () => {
                 if (sharedPlayerState.current === child) {
                     sharedPlayerState.current = null;
+                    sharedPlayerState.event = null;
                 }
                 if (spawnedPlayer === child) {
                     spawnedPlayer = null;
@@ -734,6 +740,7 @@ export const WarcraftSfxPlugin = Plugin.define({
             if (spawnedPlayer) {
                 if (sharedPlayerState.current === spawnedPlayer) {
                     sharedPlayerState.current = null;
+                    sharedPlayerState.event = null;
                 }
                 spawnedPlayer.kill();
                 spawnedPlayer = null;
