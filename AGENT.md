@@ -5,7 +5,10 @@
 `opencode-sfx` is an OpenCode plugin that plays short audio clips for key OpenCode events.
 Instead of mapping each event to one file, the plugin maps each event to a folder and picks a random clip from that folder when the event fires.
 
-Primary implementation lives in `src/index.ts`.
+Primary implementation lives in `src/index.ts`. It is an OpenCode V2 plugin: it default-exports
+`Plugin.define({ id: "opencode-sfx", setup(ctx) })` from `@opencode/plugin`, reads options from
+`ctx.options` (merged over `~/.config/opencode/opencode-sfx.json`), and plays sounds from a
+`ctx.event.subscribe()` loop driven by an `AbortController` returned as setup cleanup.
 
 ## Event Model
 
@@ -19,6 +22,14 @@ Supported events/folders:
 - `stop`
 
 Runtime scans each event folder non-recursively and only considers `.ogg`, `.wav`, and `.mp3` files.
+
+V2 event mapping (events carry `data`, not V1 `properties`):
+
+- `tui.command.execute` with `data.command === "prompt.submit"` -> `promptSubmit`
+- `session.created` -> `sessionCreated`
+- `session.status` idle after a non-idle status for that session -> `stop`
+- `session.execution.failed` (V1 `session.error` has no V2 equivalent) -> `notification`
+- `permission.asked` (V1 `permission.updated` + `permission.ask` hook) -> `permission`
 
 ## Bootstrap Rules (Important)
 
@@ -42,7 +53,7 @@ To change default out-of-box sounds, update files under `assets/` (especially ev
 
 ## Config Notes
 
-- Config file: `~/.config/opencode/opencode-sfx.json`
+- Config file: `~/.config/opencode/opencode-sfx.json`; V2 plugin `options` (`ctx.options`) override it, with `events`/`eventFolders` merged per event
 - Key fields:
   - `enabled`
   - `playerCommand`

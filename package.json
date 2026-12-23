@@ -1,6 +1,6 @@
 {
   "name": "opencode-sfx",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "description": "OpenCode plugin that plays Warcraft-style sound effects for session events",
   "author": "stephanvs",
   "license": "MIT",
@@ -15,11 +15,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/stephanvs/opencode-sfx.git"
+    "url": "git+https://github.com/Ragath/opencode-sfx.git"
   },
-  "homepage": "https://github.com/stephanvs/opencode-sfx#readme",
+  "homepage": "https://github.com/Ragath/opencode-sfx#readme",
   "bugs": {
-    "url": "https://github.com/stephanvs/opencode-sfx/issues"
+    "url": "https://github.com/Ragath/opencode-sfx/issues"
   },
   "files": [
     "dist",
@@ -40,12 +40,11 @@
     "sfx",
     "notifications"
   ],
+  "dependencies": {
+    "@opencode/plugin": "^2.6.7"
+  },
   "devDependencies": {
-    "@opencode-ai/plugin": "^1.0.224",
     "@types/node": "^22.0.0",
     "typescript": "^5.0.0"
-  },
-  "peerDependencies": {
-    "@opencode-ai/plugin": ">=1.0.0"
   }
 }

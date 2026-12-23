@@ -4,11 +4,11 @@ OpenCode plugin that plays your own sound effects for key agent moments.
 
 ## Installation
 
-Add it to your OpenCode config, OpenCode will download/manage it for you:
+Requires OpenCode V2. Add it to your OpenCode config, OpenCode will download/manage it for you:
 
 ```json
 {
-  "plugin": ["opencode-sfx"]
+  "plugins": ["opencode-sfx"]
 }
 ```
 
@@ -29,8 +29,8 @@ Put one or more clips directly in each event folder (non-recursive):
 | plugin load | `sessionStart/` |
 | `session.created` | `sessionCreated/` |
 | `tui.command.execute` (`prompt.submit`) | `promptSubmit/` |
-| `permission.updated` (and `permission.ask`) | `permission/` |
-| `session.error` | `notification/` |
+| `permission.asked` | `permission/` |
+| `session.execution.failed` | `notification/` |
 | `session.status` (`status.type === "idle"`) | `stop/` |
 
 Supported file types:
@@ -52,6 +52,19 @@ Minimal example:
 ```json
 {
   "enabled": true
+}
+```
+
+The same fields can also be passed as V2 plugin options in `opencode.json(c)`, which take precedence over the config file (`events` and `eventFolders` are merged per event):
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "opencode-sfx",
+      "options": { "enabled": true }
+    }
+  ]
 }
 ```
 

@@ -1,4 +1,4 @@
-import type { Plugin } from "@opencode-ai/plugin"
+import { Plugin } from "@opencode/plugin"
 import { spawn, spawnSync } from "node:child_process"
 import {
   copyFileSync,
@@ -119,21 +119,51 @@ function normalizeConfiguredFolder(
   return resolve(soundRoot, folderValue)
 }
 
-function loadConfig(): LoadConfigResult {
-  if (!existsSync(CONFIG_PATH)) {
-    return {
-      config: defaultConfig(),
-      warnings: [],
+function mergePluginOptions(
+  parsed: Record<string, unknown>,
+  options?: Record<string, unknown>
+): Record<string, unknown> {
+  if (!options || !isObject(options) || Object.keys(options).length === 0) {
+    return parsed
+  }
+
+  return {
+    ...parsed,
+    ...options,
+    events: {
+      ...(isObject(parsed.events) ? parsed.events : {}),
+      ...(isObject(options.events) ? options.events : {}),
+    },
+    eventFolders: {
+      ...(isObject(parsed.eventFolders) ? parsed.eventFolders : {}),
+      ...(isObject(options.eventFolders) ? options.eventFolders : {}),
+    },
+  }
+}
+
+function loadConfig(options?: Record<string, unknown>): LoadConfigResult {
+  const warnings: string[] = []
+  let parsed: Record<string, unknown> = {}
+
+  if (existsSync(CONFIG_PATH)) {
+    try {
+      const fileContent = readFileSync(CONFIG_PATH, "utf-8")
+      const fileParsed = JSON.parse(fileContent) as unknown
+
+      if (!isObject(fileParsed)) {
+        throw new Error("Configuration must be a JSON object")
+      }
+
+      parsed = fileParsed
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "unknown error"
+      warnings.push(`Failed to parse ${CONFIG_PATH}: ${message}`)
     }
   }
 
-  try {
-    const fileContent = readFileSync(CONFIG_PATH, "utf-8")
-    const parsed = JSON.parse(fileContent) as unknown
+  parsed = mergePluginOptions(parsed, options)
 
-    if (!isObject(parsed)) {
-      throw new Error("Configuration must be a JSON object")
-    }
+  try {
 
     const rawEvents = isObject(parsed.events) ? parsed.events : {}
     const rawEventFolders = isObject(parsed.eventFolders)
@@ -201,12 +231,12 @@ function loadConfig(): LoadConfigResult {
       }
     }
 
-    return { config, warnings: [] }
+    return { config, warnings }
   } catch (error) {
     const message = error instanceof Error ? error.message : "unknown error"
     return {
       config: defaultConfig(),
-      warnings: [`Failed to parse ${CONFIG_PATH}: ${message}`],
+      warnings: [...warnings, `Failed to load configuration: ${message}`],
     }
   }
 }
@@ -544,126 +574,142 @@ function resolvePlayer(config: SfxConfig): ResolvePlayerResult {
   }
 }
 
-export const WarcraftSfxPlugin: Plugin = async ({ client }) => {
-  const { config, warnings } = loadConfig()
-  const eventFolders = resolveEventFolders(config)
-  const directoryWarnings = bootstrapSoundFolders(config.soundRoot, eventFolders)
-  const soundSets = resolveEventSoundSets(eventFolders)
-  const { player, warning } = resolvePlayer(config)
-  const missingSoundWarnings = new Set<SoundEvent>()
-  const activeSessions = new Set<string>()
-  const lastPlayedIndices: Partial<Record<SoundEvent, number>> = {}
+export const WarcraftSfxPlugin = Plugin.define({
+  id: "opencode-sfx",
+  async setup(ctx) {
+    const { config, warnings } = loadConfig(ctx.options)
+    const eventFolders = resolveEventFolders(config)
+    const directoryWarnings = bootstrapSoundFolders(config.soundRoot, eventFolders)
+    const soundSets = resolveEventSoundSets(eventFolders)
+    const { player, warning } = resolvePlayer(config)
+    const missingSoundWarnings = new Set<SoundEvent>()
+    const activeSessions = new Set<string>()
+    const lastPlayedIndices: Partial<Record<SoundEvent, number>> = {}
 
-  const log = async (level: "warn" | "error", message: string) => {
-    try {
-      await client.app.log({
-        body: {
-          service: SERVICE_NAME,
-          level,
-          message,
-        },
-      })
-    } catch {
-      return
-    }
-  }
-
-  for (const entry of [...warnings, ...directoryWarnings]) {
-    await log("warn", entry)
-  }
-
-  if (warning) {
-    await log("warn", warning)
-  }
-
-  const play = (eventName: SoundEvent) => {
-    if (!config.enabled || !config.events[eventName] || !player) {
-      return
+    const log = (level: "warn" | "error", message: string) => {
+      const line = `[${SERVICE_NAME}] ${message}`
+      if (level === "error") {
+        console.error(line)
+      } else {
+        console.warn(line)
+      }
     }
 
-    let soundPath = pickSoundPath(eventName, soundSets, lastPlayedIndices)
-
-    while (soundPath && !existsSync(soundPath)) {
-      removeMissingSoundPath(eventName, soundPath, soundSets, lastPlayedIndices)
-      soundPath = pickSoundPath(eventName, soundSets, lastPlayedIndices)
+    for (const entry of [...warnings, ...directoryWarnings]) {
+      log("warn", entry)
     }
 
-    if (!soundPath) {
-      if (missingSoundWarnings.has(eventName)) {
+    if (warning) {
+      log("warn", warning)
+    }
+
+    const play = (eventName: SoundEvent) => {
+      if (!config.enabled || !config.events[eventName] || !player) {
         return
       }
 
-      missingSoundWarnings.add(eventName)
-      void log(
-        "warn",
-        `No supported sound files found for \"${eventName}\" in ${eventFolders[eventName]}. Add .ogg, .wav, or .mp3 files.`
-      )
-      return
-    }
+      let soundPath = pickSoundPath(eventName, soundSets, lastPlayedIndices)
 
-    const playerInvocation = [...player.args, soundPath]
-    const child = spawn(player.command, playerInvocation, {
-      stdio: "ignore",
-    })
-
-    child.on("error", (error) => {
-      const message = error instanceof Error ? error.message : "unknown error"
-      const commandPreview = [player.command, ...playerInvocation].join(" ")
-      void log(
-        "error",
-        `Failed to play \"${eventName}\" sound with \"${commandPreview}\": ${message}`
-      )
-    })
-
-    child.unref()
-  }
-
-  play("sessionStart")
-
-  return {
-    event: async ({ event }) => {
-      if (
-        event.type === "tui.command.execute" &&
-        event.properties.command === "prompt.submit"
-      ) {
-        play("promptSubmit")
-        return
+      while (soundPath && !existsSync(soundPath)) {
+        removeMissingSoundPath(eventName, soundPath, soundSets, lastPlayedIndices)
+        soundPath = pickSoundPath(eventName, soundSets, lastPlayedIndices)
       }
 
-      if (event.type === "session.created") {
-        play("sessionCreated")
-        return
-      }
-
-      if (event.type === "session.status") {
-        const { sessionID, status } = event.properties
-
-        if (status.type === "idle") {
-          if (activeSessions.has(sessionID)) {
-            activeSessions.delete(sessionID)
-            play("stop")
-          }
-
+      if (!soundPath) {
+        if (missingSoundWarnings.has(eventName)) {
           return
         }
 
-        activeSessions.add(sessionID)
+        missingSoundWarnings.add(eventName)
+        log(
+          "warn",
+          `No supported sound files found for \"${eventName}\" in ${eventFolders[eventName]}. Add .ogg, .wav, or .mp3 files.`
+        )
         return
       }
 
-      if (event.type === "session.error") {
-        play("notification")
-        return
-      }
+      const playerInvocation = [...player.args, soundPath]
+      const child = spawn(player.command, playerInvocation, {
+        stdio: "ignore",
+      })
 
-      if (event.type === "permission.updated") {
-        play("permission")
+      child.on("error", (error) => {
+        const message = error instanceof Error ? error.message : "unknown error"
+        const commandPreview = [player.command, ...playerInvocation].join(" ")
+        log(
+          "error",
+          `Failed to play \"${eventName}\" sound with \"${commandPreview}\": ${message}`
+        )
+      })
+
+      child.unref()
+    }
+
+    play("sessionStart")
+
+    const controller = new AbortController()
+
+    void (async () => {
+      try {
+        for await (const event of ctx.event.subscribe({
+          signal: controller.signal,
+          types: [
+            "tui.command.execute",
+            "session.created",
+            "session.status",
+            "session.execution.failed",
+            "permission.asked",
+          ],
+        })) {
+          if (
+            event.type === "tui.command.execute" &&
+            event.data.command === "prompt.submit"
+          ) {
+            play("promptSubmit")
+            continue
+          }
+
+          if (event.type === "session.created") {
+            play("sessionCreated")
+            continue
+          }
+
+          if (event.type === "session.status") {
+            const { sessionID, status } = event.data
+
+            if (status.type === "idle") {
+              if (activeSessions.has(sessionID)) {
+                activeSessions.delete(sessionID)
+                play("stop")
+              }
+
+              continue
+            }
+
+            activeSessions.add(sessionID)
+            continue
+          }
+
+          if (event.type === "session.execution.failed") {
+            play("notification")
+            continue
+          }
+
+          if (event.type === "permission.asked") {
+            play("permission")
+          }
+        }
+      } catch (error) {
+        if (controller.signal.aborted) {
+          return
+        }
+        const message = error instanceof Error ? error.message : "unknown error"
+        log("error", `Event subscription failed: ${message}`)
       }
-    },
-    "permission.ask": async () => {
-      play("permission")
-    },
-  }
-}
+    })()
+
+    return () => controller.abort()
+  },
+})
 
 export default WarcraftSfxPlugin
