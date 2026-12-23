@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin"
-import { spawn, spawnSync } from "node:child_process"
+import { spawn, spawnSync, type ChildProcess } from "node:child_process"
 import {
   copyFileSync,
   existsSync,
@@ -583,6 +583,8 @@ export const WarcraftSfxPlugin = Plugin.define({
     const soundSets = resolveEventSoundSets(eventFolders)
     const { player, warning } = resolvePlayer(config)
     const missingSoundWarnings = new Set<SoundEvent>()
+    let activePlayer: ChildProcess | null = null
+    let suppressNextSessionCreated = false
     const activeSessions = new Set<string>()
     const lastPlayedIndices: Partial<Record<SoundEvent, number>> = {}
 
@@ -603,9 +605,16 @@ export const WarcraftSfxPlugin = Plugin.define({
       log("warn", warning)
     }
 
-    const play = (eventName: SoundEvent) => {
+    const play = (eventName: SoundEvent): boolean => {
       if (!config.enabled || !config.events[eventName] || !player) {
-        return
+        return false
+      }
+
+      // Several events can fire in the same burst at session start
+      // (sessionStart, session.created, the first prompt.submit).
+      // Skip while a clip is playing so sounds never overlap.
+      if (activePlayer) {
+        return false
       }
 
       let soundPath = pickSoundPath(eventName, soundSets, lastPlayedIndices)
@@ -617,7 +626,7 @@ export const WarcraftSfxPlugin = Plugin.define({
 
       if (!soundPath) {
         if (missingSoundWarnings.has(eventName)) {
-          return
+          return false
         }
 
         missingSoundWarnings.add(eventName)
@@ -625,15 +634,23 @@ export const WarcraftSfxPlugin = Plugin.define({
           "warn",
           `No supported sound files found for \"${eventName}\" in ${eventFolders[eventName]}. Add .ogg, .wav, or .mp3 files.`
         )
-        return
+        return false
       }
 
       const playerInvocation = [...player.args, soundPath]
       const child = spawn(player.command, playerInvocation, {
         stdio: "ignore",
       })
+      activePlayer = child
+
+      const clearActivePlayer = () => {
+        if (activePlayer === child) {
+          activePlayer = null
+        }
+      }
 
       child.on("error", (error) => {
+        clearActivePlayer()
         const message = error instanceof Error ? error.message : "unknown error"
         const commandPreview = [player.command, ...playerInvocation].join(" ")
         log(
@@ -642,10 +659,18 @@ export const WarcraftSfxPlugin = Plugin.define({
         )
       })
 
+      child.on("close", clearActivePlayer)
+
       child.unref()
+      return true
     }
 
-    play("sessionStart")
+    // OpenCode creates the initial session lazily on the first prompt, so
+    // session.created arrives with promptSubmit instead of at opening.
+    // Play sessionCreated at opening (setup) and suppress the first lazy
+    // session.created as a duplicate. sessionStart is reserved for switching
+    // to a session (see tui.session.select / session.viewed below).
+    suppressNextSessionCreated = play("sessionCreated")
 
     const controller = new AbortController()
 
@@ -655,6 +680,8 @@ export const WarcraftSfxPlugin = Plugin.define({
           signal: controller.signal,
           types: [
             "tui.command.execute",
+            "tui.session.select",
+            "session.viewed",
             "session.created",
             "session.status",
             "session.execution.failed",
@@ -669,7 +696,24 @@ export const WarcraftSfxPlugin = Plugin.define({
             continue
           }
 
+          // Switching to a session to make it active. tui.session.select is
+          // published for external/GUI selection; TUI-internal navigation does
+          // not publish it, but focusing an unread session publishes
+          // session.viewed instead. play() skips while another clip (e.g.
+          // sessionCreated at opening) is still playing.
+          if (
+            event.type === "tui.session.select" ||
+            event.type === "session.viewed"
+          ) {
+            play("sessionStart")
+            continue
+          }
+
           if (event.type === "session.created") {
+            if (suppressNextSessionCreated) {
+              suppressNextSessionCreated = false
+              continue
+            }
             play("sessionCreated")
             continue
           }
@@ -708,7 +752,11 @@ export const WarcraftSfxPlugin = Plugin.define({
       }
     })()
 
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      activePlayer?.kill()
+      activePlayer = null
+    }
   },
 })
 

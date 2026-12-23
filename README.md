@@ -26,8 +26,8 @@ Put one or more clips directly in each event folder (non-recursive):
 
 | OpenCode event | Folder name |
 |---|---|
-| plugin load | `sessionStart/` |
-| `session.created` | `sessionCreated/` |
+| `tui.session.select`; `session.viewed` (switching to a session) | `sessionStart/` |
+| session opening (plugin setup); `session.created` | `sessionCreated/` |
 | `tui.command.execute` (`prompt.submit`) | `promptSubmit/` |
 | `permission.asked` | `permission/` |
 | `session.execution.failed` | `notification/` |
@@ -39,7 +39,7 @@ Supported file types:
 - `.wav`
 - `.mp3`
 
-When an event fires, one clip is chosen at random from that folder.
+When an event fires, one clip is chosen at random from that folder. Sounds never overlap: events that fire while a clip is already playing are skipped and the playing clip finishes. At startup, `sessionCreated` plays when the session opens (before the first message); the first `session.created` event is then suppressed because OpenCode creates the initial session lazily on the first prompt. `sessionStart` plays when switching to a session to make it active (`tui.session.select`, or `session.viewed` for TUI-internal switches), unless another clip such as `sessionCreated` is still playing.
 
 ## Configuration
 
