@@ -59,18 +59,19 @@ const SOUND_EVENTS: SoundEvent[] = [
 ]
 const SUPPORTED_AUDIO_EXTENSIONS = new Set([".ogg", ".wav", ".mp3"])
 
-// Playback state is module-level, shared by every setup() invocation.
-// OpenCode may run setup() several times (multiple instances) and again on
-// /reload without cleaning up previous subscriptions, so per-setup state
-// would let duplicate setups play clips simultaneously.
-let sharedActivePlayer: ChildProcess | null = null
-let sharedSuppressNextSessionCreated = false
-let sharedPendingPromptSubmitTimer: ReturnType<typeof setTimeout> | null = null
-let sharedLastHandledCreated: { sessionID: string; at: number } | null = null
+// One active setup per location: OpenCode can run setup() several times for
+// the same location (duplicate discovery, /reload), and each instance only
+// tracks its own playback. sessionCreated/sessionStart play only on the
+// active instance; other sounds are unrestricted. The registry is
+// process-wide (globalThis + Symbol.for) because a second copy of the plugin
+// can be a second module instance.
+const ACTIVE_INSTANCES_KEY = Symbol.for("opencode-sfx.active-instances")
+const activeInstances: Set<string> = (
+  globalThis as Record<symbol, Set<string> | undefined>
+)[ACTIVE_INSTANCES_KEY] ??= new Set<string>()
 // prompt.submit arrives just before session.created for a new session's
 // first prompt; hold the prompt sound briefly so sessionCreated can win.
 const PROMPT_SUBMIT_HOLD_MS = 200
-const CREATED_DEDUP_WINDOW_MS = 5000
 const BUNDLED_ASSETS_ROOT = fileURLToPath(new URL("../assets", import.meta.url))
 
 const DEFAULT_EVENTS: Record<SoundEvent, boolean> = {
@@ -596,6 +597,16 @@ export const WarcraftSfxPlugin = Plugin.define({
     const soundSets = resolveEventSoundSets(eventFolders)
     const { player, warning } = resolvePlayer(config)
     const missingSoundWarnings = new Set<SoundEvent>()
+    // Playback is tracked per instance: this setup only knows about clips
+    // it started itself.
+    let activePlayer: ChildProcess | null = null
+    let suppressNextSessionCreated = false
+    let pendingPromptSubmitTimer: ReturnType<typeof setTimeout> | null = null
+    const locationKey = `${ctx.location.directory}\0${ctx.location.workspaceID ?? ""}`
+    const isActiveInstance = !activeInstances.has(locationKey)
+    if (isActiveInstance) {
+      activeInstances.add(locationKey)
+    }
     const activeSessions = new Set<string>()
     const lastPlayedIndices: Partial<Record<SoundEvent, number>> = {}
 
@@ -621,10 +632,19 @@ export const WarcraftSfxPlugin = Plugin.define({
         return false
       }
 
+      // sessionCreated/sessionStart only play on the active instance for
+      // this location; other sounds are unrestricted.
+      if (
+        (eventName === "sessionCreated" || eventName === "sessionStart") &&
+        !isActiveInstance
+      ) {
+        return false
+      }
+
       // Several events can fire in the same burst at session start
       // (sessionStart, session.created, the first prompt.submit).
       // Skip while a clip is playing so sounds never overlap.
-      if (sharedActivePlayer) {
+      if (activePlayer) {
         return false
       }
 
@@ -652,11 +672,11 @@ export const WarcraftSfxPlugin = Plugin.define({
       const child = spawn(player.command, playerInvocation, {
         stdio: "ignore",
       })
-      sharedActivePlayer = child
+      activePlayer = child
 
       const clearActivePlayer = () => {
-        if (sharedActivePlayer === child) {
-          sharedActivePlayer = null
+        if (activePlayer === child) {
+          activePlayer = null
         }
       }
 
@@ -682,7 +702,7 @@ export const WarcraftSfxPlugin = Plugin.define({
     // session.created as a duplicate. sessionStart is reserved for switching
     // to a session (see tui.session.select / session.viewed below).
     if (play("sessionCreated")) {
-      sharedSuppressNextSessionCreated = true
+      suppressNextSessionCreated = true
     }
 
     const controller = new AbortController()
@@ -707,14 +727,13 @@ export const WarcraftSfxPlugin = Plugin.define({
           ) {
             // Hold briefly: if this is a new session's first prompt, its
             // session.created follows within milliseconds and should play
-            // instead of promptSubmit (handled below). Duplicate setups
-            // receiving the same event share the single pending timer.
-            if (!sharedPendingPromptSubmitTimer) {
-              sharedPendingPromptSubmitTimer = setTimeout(() => {
-                sharedPendingPromptSubmitTimer = null
+            // instead of promptSubmit (handled below).
+            if (!pendingPromptSubmitTimer) {
+              pendingPromptSubmitTimer = setTimeout(() => {
+                pendingPromptSubmitTimer = null
                 play("promptSubmit")
               }, PROMPT_SUBMIT_HOLD_MS)
-              sharedPendingPromptSubmitTimer.unref()
+              pendingPromptSubmitTimer.unref()
             }
             continue
           }
@@ -733,29 +752,18 @@ export const WarcraftSfxPlugin = Plugin.define({
           }
 
           if (event.type === "session.created") {
-            const { sessionID } = event.data
-            const now = Date.now()
-            // Duplicate setups each receive the same event; handle only once.
-            if (
-              sharedLastHandledCreated?.sessionID === sessionID &&
-              now - sharedLastHandledCreated.at < CREATED_DEDUP_WINDOW_MS
-            ) {
-              continue
-            }
-            sharedLastHandledCreated = { sessionID, at: now }
-
-            if (sharedSuppressNextSessionCreated) {
-              sharedSuppressNextSessionCreated = false
+            if (suppressNextSessionCreated) {
+              suppressNextSessionCreated = false
               continue
             }
 
             // New session's first prompt: sessionCreated replaces the held
-            // promptSubmit sound for that prompt.
-            if (sharedPendingPromptSubmitTimer) {
-              clearTimeout(sharedPendingPromptSubmitTimer)
-              sharedPendingPromptSubmitTimer = null
+            // promptSubmit sound for that prompt. On an inactive instance
+            // play() skips sessionCreated and the held prompt still plays.
+            if (play("sessionCreated") && pendingPromptSubmitTimer) {
+              clearTimeout(pendingPromptSubmitTimer)
+              pendingPromptSubmitTimer = null
             }
-            play("sessionCreated")
             continue
           }
 
@@ -793,10 +801,17 @@ export const WarcraftSfxPlugin = Plugin.define({
       }
     })()
 
-    // Abort only this setup's subscription. The shared player is left alone:
-    // other setups may still be live, and a playing clip finishes naturally.
     return () => {
       controller.abort()
+      if (pendingPromptSubmitTimer) {
+        clearTimeout(pendingPromptSubmitTimer)
+        pendingPromptSubmitTimer = null
+      }
+      activePlayer?.kill()
+      activePlayer = null
+      if (isActiveInstance) {
+        activeInstances.delete(locationKey)
+      }
     }
   },
 })
