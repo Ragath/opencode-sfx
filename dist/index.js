@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin";
+import { SfxRpc } from "./rpc.js";
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, } from "node:fs";
 import { homedir } from "node:os";
@@ -518,6 +519,25 @@ export const WarcraftSfxPlugin = Plugin.define({
         if (play("sessionCreated")) {
             suppressNextSessionCreated = true;
         }
+        // The TUI plugin calls this when /new navigates home, which publishes
+        // no server event in v2. Only the active instance registers it.
+        let rpcRegistration = null;
+        if (isActiveInstance) {
+            try {
+                rpcRegistration = await ctx.rpc.register(SfxRpc, {
+                    newSession: async () => {
+                        if (play("sessionCreated")) {
+                            suppressNextSessionCreated = true;
+                        }
+                        return {};
+                    },
+                });
+            }
+            catch (error) {
+                const message = error instanceof Error ? error.message : "unknown error";
+                log("warn", `Failed to register RPC: ${message}`);
+            }
+        }
         const controller = new AbortController();
         void (async () => {
             try {
@@ -618,6 +638,7 @@ export const WarcraftSfxPlugin = Plugin.define({
         })();
         return () => {
             controller.abort();
+            void rpcRegistration?.dispose();
             if (pendingPromptSubmitTimer) {
                 clearTimeout(pendingPromptSubmitTimer);
                 pendingPromptSubmitTimer = null;
