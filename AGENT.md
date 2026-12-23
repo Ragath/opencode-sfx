@@ -26,7 +26,7 @@ Runtime scans each event folder non-recursively and only considers `.ogg`, `.wav
 V2 event mapping (events carry `data`, not V1 `properties`):
 
 - `tui.command.execute` with `data.command === "prompt.submit"` -> `promptSubmit`
-- `session.created` -> `sessionCreated` (except the first one after setup: OpenCode creates the initial session lazily on the first prompt, so setup plays `sessionCreated` at opening and suppresses that first `session.created`)
+- `session.created` -> `sessionCreated` (except the first one after setup: OpenCode creates the initial session lazily on the first prompt, so setup plays `sessionCreated` at opening and suppresses that first `session.created`). For later new sessions, `promptSubmit` is held 200 ms so a concurrent `session.created` plays `sessionCreated` at session start instead. Playback/dedup state is module-level and shared across `setup()` calls (multiple instances and `/reload` re-run setup without necessarily cleaning up old subscriptions).
 - `tui.session.select` / `session.viewed` -> `sessionStart` (switching to a session to make it active; TUI-internal navigation does not publish `tui.session.select`, so `session.viewed` covers focusing an unread session in the TUI). Never overlaps: skipped while another clip is playing.
 - `session.status` idle after a non-idle status for that session -> `stop`
 - `session.execution.failed` (V1 `session.error` has no V2 equivalent) -> `notification`

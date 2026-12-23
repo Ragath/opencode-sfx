@@ -17,6 +17,18 @@ const SOUND_EVENTS = [
     "stop",
 ];
 const SUPPORTED_AUDIO_EXTENSIONS = new Set([".ogg", ".wav", ".mp3"]);
+// Playback state is module-level, shared by every setup() invocation.
+// OpenCode may run setup() several times (multiple instances) and again on
+// /reload without cleaning up previous subscriptions, so per-setup state
+// would let duplicate setups play clips simultaneously.
+let sharedActivePlayer = null;
+let sharedSuppressNextSessionCreated = false;
+let sharedPendingPromptSubmitTimer = null;
+let sharedLastHandledCreated = null;
+// prompt.submit arrives just before session.created for a new session's
+// first prompt; hold the prompt sound briefly so sessionCreated can win.
+const PROMPT_SUBMIT_HOLD_MS = 200;
+const CREATED_DEDUP_WINDOW_MS = 5000;
 const BUNDLED_ASSETS_ROOT = fileURLToPath(new URL("../assets", import.meta.url));
 const DEFAULT_EVENTS = {
     sessionStart: true,
@@ -423,8 +435,6 @@ export const WarcraftSfxPlugin = Plugin.define({
         const soundSets = resolveEventSoundSets(eventFolders);
         const { player, warning } = resolvePlayer(config);
         const missingSoundWarnings = new Set();
-        let activePlayer = null;
-        let suppressNextSessionCreated = false;
         const activeSessions = new Set();
         const lastPlayedIndices = {};
         const log = (level, message) => {
@@ -449,7 +459,7 @@ export const WarcraftSfxPlugin = Plugin.define({
             // Several events can fire in the same burst at session start
             // (sessionStart, session.created, the first prompt.submit).
             // Skip while a clip is playing so sounds never overlap.
-            if (activePlayer) {
+            if (sharedActivePlayer) {
                 return false;
             }
             let soundPath = pickSoundPath(eventName, soundSets, lastPlayedIndices);
@@ -469,10 +479,10 @@ export const WarcraftSfxPlugin = Plugin.define({
             const child = spawn(player.command, playerInvocation, {
                 stdio: "ignore",
             });
-            activePlayer = child;
+            sharedActivePlayer = child;
             const clearActivePlayer = () => {
-                if (activePlayer === child) {
-                    activePlayer = null;
+                if (sharedActivePlayer === child) {
+                    sharedActivePlayer = null;
                 }
             };
             child.on("error", (error) => {
@@ -490,7 +500,9 @@ export const WarcraftSfxPlugin = Plugin.define({
         // Play sessionCreated at opening (setup) and suppress the first lazy
         // session.created as a duplicate. sessionStart is reserved for switching
         // to a session (see tui.session.select / session.viewed below).
-        suppressNextSessionCreated = play("sessionCreated");
+        if (play("sessionCreated")) {
+            sharedSuppressNextSessionCreated = true;
+        }
         const controller = new AbortController();
         void (async () => {
             try {
@@ -508,7 +520,17 @@ export const WarcraftSfxPlugin = Plugin.define({
                 })) {
                     if (event.type === "tui.command.execute" &&
                         event.data.command === "prompt.submit") {
-                        play("promptSubmit");
+                        // Hold briefly: if this is a new session's first prompt, its
+                        // session.created follows within milliseconds and should play
+                        // instead of promptSubmit (handled below). Duplicate setups
+                        // receiving the same event share the single pending timer.
+                        if (!sharedPendingPromptSubmitTimer) {
+                            sharedPendingPromptSubmitTimer = setTimeout(() => {
+                                sharedPendingPromptSubmitTimer = null;
+                                play("promptSubmit");
+                            }, PROMPT_SUBMIT_HOLD_MS);
+                            sharedPendingPromptSubmitTimer.unref();
+                        }
                         continue;
                     }
                     // Switching to a session to make it active. tui.session.select is
@@ -522,9 +544,23 @@ export const WarcraftSfxPlugin = Plugin.define({
                         continue;
                     }
                     if (event.type === "session.created") {
-                        if (suppressNextSessionCreated) {
-                            suppressNextSessionCreated = false;
+                        const { sessionID } = event.data;
+                        const now = Date.now();
+                        // Duplicate setups each receive the same event; handle only once.
+                        if (sharedLastHandledCreated?.sessionID === sessionID &&
+                            now - sharedLastHandledCreated.at < CREATED_DEDUP_WINDOW_MS) {
                             continue;
+                        }
+                        sharedLastHandledCreated = { sessionID, at: now };
+                        if (sharedSuppressNextSessionCreated) {
+                            sharedSuppressNextSessionCreated = false;
+                            continue;
+                        }
+                        // New session's first prompt: sessionCreated replaces the held
+                        // promptSubmit sound for that prompt.
+                        if (sharedPendingPromptSubmitTimer) {
+                            clearTimeout(sharedPendingPromptSubmitTimer);
+                            sharedPendingPromptSubmitTimer = null;
                         }
                         play("sessionCreated");
                         continue;
@@ -558,10 +594,10 @@ export const WarcraftSfxPlugin = Plugin.define({
                 log("error", `Event subscription failed: ${message}`);
             }
         })();
+        // Abort only this setup's subscription. The shared player is left alone:
+        // other setups may still be live, and a playing clip finishes naturally.
         return () => {
             controller.abort();
-            activePlayer?.kill();
-            activePlayer = null;
         };
     },
 });
