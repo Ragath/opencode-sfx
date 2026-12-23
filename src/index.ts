@@ -706,8 +706,9 @@ export const WarcraftSfxPlugin = Plugin.define({
       suppressNextSessionCreated = true
     }
 
-    // The TUI plugin calls this when /new navigates home, which publishes
-    // no server event in v2. Only the active instance registers it.
+    // The TUI plugin calls these when /new navigates home or the routed
+    // session changes (tab click), which publish no reliable server event
+    // in v2. Only the active instance registers them.
     let rpcRegistration: Awaited<
       ReturnType<typeof ctx.rpc.register<typeof SfxRpc>>
     > | null = null
@@ -718,6 +719,10 @@ export const WarcraftSfxPlugin = Plugin.define({
             if (play("sessionCreated")) {
               suppressNextSessionCreated = true
             }
+            return {}
+          },
+          sessionSwitched: async () => {
+            play("sessionStart")
             return {}
           },
         })

@@ -26,7 +26,7 @@ Put one or more clips directly in each event folder (non-recursive):
 
 | OpenCode event | Folder name |
 |---|---|
-| `tui.session.select`; `session.viewed` (switching to a session) | `sessionStart/` |
+| `tui.session.select`; `session.viewed`; TUI route session change (tab click, via TUI plugin RPC) | `sessionStart/` |
 | session opening (plugin setup); TUI route to home (`/new`, via TUI plugin RPC); `session.created` | `sessionCreated/` |
 | `tui.command.execute` (`prompt.submit`) | `promptSubmit/` |
 | `permission.asked` | `permission/` |
@@ -39,7 +39,7 @@ Supported file types:
 - `.wav`
 - `.mp3`
 
-When an event fires, one clip is chosen at random from that folder. Within an instance, sounds never overlap: events that fire while a clip is already playing are skipped and the playing clip finishes. Playback is tracked per instance, but `sessionCreated` and `sessionStart` only play on the active instance for their location (the first live setup for that location; duplicate setups from repeated discovery or `/reload` are inactive for those sounds), while other sounds are unrestricted. At startup, `sessionCreated` plays when the session opens (before the first message); the first `session.created` event coinciding with that first prompt is then suppressed because OpenCode creates the initial session lazily on the first prompt; likewise `/new` plays `sessionCreated` at opening: the bundled TUI plugin watches for the route becoming home and calls the server plugin over RPC (no server event fires for `/new` in v2). For a new session started later, `promptSubmit` is held for 200 ms so its `session.created` can play `sessionCreated` at session start instead. `sessionStart` plays when switching to a session to make it active (`tui.session.select`, or `session.viewed` for TUI-internal switches), unless another clip such as `sessionCreated` is still playing.
+When an event fires, one clip is chosen at random from that folder. Within an instance, sounds never overlap: events that fire while a clip is already playing are skipped and the playing clip finishes. Playback is tracked per instance, but `sessionCreated` and `sessionStart` only play on the active instance for their location (the first live setup for that location; duplicate setups from repeated discovery or `/reload` are inactive for those sounds), while other sounds are unrestricted. At startup, `sessionCreated` plays when the session opens (before the first message); the first `session.created` event coinciding with that first prompt is then suppressed because OpenCode creates the initial session lazily on the first prompt; likewise `/new` plays `sessionCreated` at opening: the bundled TUI plugin watches for the route becoming home and calls the server plugin over RPC (no server event fires for `/new` in v2). For a new session started later, `promptSubmit` is held for 200 ms so its `session.created` can play `sessionCreated` at session start instead. `sessionStart` plays when switching to a session to make it active — on tab click the TUI plugin reports the session change over RPC (`session.viewed` only fires for unread sessions, `tui.session.select` only for external selection) — unless another clip such as `sessionCreated` is still playing.
 
 ## Configuration
 
