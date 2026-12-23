@@ -51,7 +51,7 @@ v2 mapping (events carry `data`, not V1 `properties`):
 
 ## Development Notes
 
-- `dist/` is build output (git-ignored, built by `prepublishOnly`)
+- `dist/` is build output but MUST be committed: the plugin is installed from GitHub (`"plugins": ["github:Ragath/opencode-sfx"]`), which does not run a build. Use `commit-push.bat "message"` (typecheck, build, commit everything, push) so `dist/` always matches the sources.
 - Validate changes with:
   - `npm run typecheck`
   - `npm run build:dist`
