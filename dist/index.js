@@ -446,6 +446,7 @@ export const WarcraftSfxPlugin = Plugin.define({
             activeInstances.add(locationKey);
         }
         const activeSessions = new Set();
+        let lastActiveSessionID = null;
         const lastPlayedIndices = {};
         const log = (level, message) => {
             const line = `[${SERVICE_NAME}] ${message}`;
@@ -532,7 +533,11 @@ export const WarcraftSfxPlugin = Plugin.define({
                         }
                         return {};
                     },
-                    sessionSwitched: async () => {
+                    sessionSwitched: async (input) => {
+                        const sessionID = input.sessionID;
+                        if (typeof sessionID === "string") {
+                            lastActiveSessionID = sessionID;
+                        }
                         play("sessionStart");
                         return {};
                     },
@@ -586,14 +591,25 @@ export const WarcraftSfxPlugin = Plugin.define({
                     // Switching to a session to make it active. tui.session.select is
                     // published for external/GUI selection; TUI-internal navigation does
                     // not publish it, but focusing an unread session publishes
-                    // session.viewed instead. play() skips while another clip (e.g.
-                    // sessionCreated at opening) is still playing.
+                    // session.viewed instead. That same session.viewed also fires when
+                    // the active session's turn goes idle (idle acknowledgement), so
+                    // only treat it as a switch when the session actually changed.
+                    // play() skips while another clip (e.g. sessionCreated at opening
+                    // or stop at turn end) is still playing.
                     if (event.type === "tui.session.select" ||
                         event.type === "session.viewed") {
+                        const { sessionID } = event.data;
+                        if (sessionID === lastActiveSessionID) {
+                            continue;
+                        }
+                        lastActiveSessionID = sessionID;
                         play("sessionStart");
                         continue;
                     }
                     if (event.type === "session.created") {
+                        if (!event.data.parentID) {
+                            lastActiveSessionID = event.data.sessionID;
+                        }
                         // Suppress only the lazy duplicate that coincides with the
                         // first prompt (held timer pending). An eager creation with
                         // no prompt pending (e.g. /new in clients that create the

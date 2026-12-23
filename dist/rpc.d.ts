@@ -2,27 +2,32 @@ export declare const SfxRpc: {
     readonly id: "opencode-sfx";
     readonly methods: {
         readonly newSession: {
-            input: {
-                type: string;
-                properties: {};
-                additionalProperties: boolean;
+            readonly input: {
+                readonly type: "object";
+                readonly properties: {};
+                readonly additionalProperties: false;
             };
-            output: {
-                type: string;
-                properties: {};
-                additionalProperties: boolean;
+            readonly output: {
+                readonly type: "object";
+                readonly properties: {};
+                readonly additionalProperties: false;
             };
         };
         readonly sessionSwitched: {
-            input: {
-                type: string;
-                properties: {};
-                additionalProperties: boolean;
+            readonly input: {
+                readonly type: "object";
+                readonly properties: {
+                    readonly sessionID: {
+                        readonly type: "string";
+                    };
+                };
+                readonly required: readonly ["sessionID"];
+                readonly additionalProperties: false;
             };
-            output: {
-                type: string;
-                properties: {};
-                additionalProperties: boolean;
+            readonly output: {
+                readonly type: "object";
+                readonly properties: {};
+                readonly additionalProperties: false;
             };
         };
     };

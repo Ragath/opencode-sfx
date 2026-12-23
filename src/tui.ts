@@ -22,8 +22,8 @@ export default Plugin.define({
       const rpc = context.client.rpc(SfxRpc)
       if (becameHome) {
         void rpc.newSession({}).catch(() => {})
-      } else if (switchedSession) {
-        void rpc.sessionSwitched({}).catch(() => {})
+      } else if (switchedSession && current.type === "session") {
+        void rpc.sessionSwitched({ sessionID: current.sessionID }).catch(() => {})
       }
     }, 100)
     timer.unref()
