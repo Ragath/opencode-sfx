@@ -1,33 +1,139 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { SfxRpc } from "./rpc.js"
+import { loadConfig } from "./config.js"
+import { SoundController } from "./controller.js"
+import { resolvePlayer } from "./player.js"
+import type { SoundEvent } from "./queue.js"
+import { bootstrapSoundFolders, SoundPicker } from "./sounds.js"
 
-// /new and /clear only navigate the TUI route to home, and switching tabs
-// only changes the routed session; neither reliably publishes a server
-// event in v2 (session.viewed fires only for unread sessions), so the TUI
-// plugin watches the route and asks the server plugin (which owns
-// playback) to play the corresponding sound.
+// promptSubmit is held briefly so a new session's first-prompt
+// session.created can play sessionCreated in its place.
+const PROMPT_SUBMIT_HOLD_MS = 200
+const ROUTE_POLL_MS = 100
+
+// The TUI exposes no route-change subscription, so /new (route -> home) and
+// tab switches (routed session changes) are detected by watching the route.
 export default Plugin.define({
   id: "opencode-sfx",
   setup(context) {
-    let previous = context.ui.router.current()
+    const { config, warnings } = loadConfig(context.options)
+    const log = (message: string) => console.warn(`[opencode-sfx] ${message}`)
 
-    const timer = setInterval(() => {
+    const startupWarnings = [...warnings, ...bootstrapSoundFolders(config)]
+    const { player, warning } = resolvePlayer(config)
+    if (warning) {
+      startupWarnings.push(warning)
+    }
+    startupWarnings.forEach(log)
+
+    const controller = new SoundController({
+      config,
+      player,
+      picker: new SoundPicker(config),
+      warn: log,
+    })
+    const play = (event: SoundEvent) => controller.request(event)
+
+    const activeSessions = new Set<string>()
+    let lastActiveSessionID: string | null = null
+    let suppressNextSessionCreated = false
+    let promptTimer: ReturnType<typeof setTimeout> | null = null
+
+    const handlePromptSubmit = () => {
+      if (promptTimer) {
+        return
+      }
+      promptTimer = setTimeout(() => {
+        promptTimer = null
+        play("promptSubmit")
+      }, PROMPT_SUBMIT_HOLD_MS)
+      promptTimer.unref()
+    }
+
+    const playOpening = () => {
+      play("sessionCreated")
+      suppressNextSessionCreated = true
+    }
+
+    const switchedTo = (sessionID: string) => {
+      if (sessionID === lastActiveSessionID) {
+        return
+      }
+      lastActiveSessionID = sessionID
+      play("sessionStart")
+    }
+
+    // The TUI opening is a session opening: the first session is created
+    // lazily with the first prompt, whose session.created is then suppressed.
+    playOpening()
+
+    const unsubscribe = [
+      context.data.on("session.created", (event) => {
+        if (!event.data.parentID) {
+          lastActiveSessionID = event.data.sessionID
+        }
+
+        if (suppressNextSessionCreated && promptTimer) {
+          suppressNextSessionCreated = false
+          return
+        }
+        suppressNextSessionCreated = false
+
+        play("sessionCreated")
+        if (promptTimer) {
+          clearTimeout(promptTimer)
+          promptTimer = null
+        }
+      }),
+      context.data.on("session.inbox.enqueued", (event) => {
+        if (event.data.item.type !== "user") {
+          return
+        }
+        if (context.data.session.get(event.data.sessionID)?.parentID) {
+          return
+        }
+        handlePromptSubmit()
+      }),
+      context.data.on("session.status", (event) => {
+        const { sessionID, status } = event.data
+        if (status.type !== "idle") {
+          activeSessions.add(sessionID)
+          return
+        }
+        if (activeSessions.delete(sessionID)) {
+          play("stop")
+        }
+      }),
+      context.data.on("session.execution.failed", () => play("notification")),
+      context.data.on("permission.asked", () => play("permission")),
+      context.data.on("session.viewed", (event) => switchedTo(event.data.sessionID)),
+      context.data.on("tui.session.select", (event) => switchedTo(event.data.sessionID)),
+    ]
+
+    let previous = context.ui.router.current()
+    const routeTimer = setInterval(() => {
       const current = context.ui.router.current()
-      const becameHome = previous.type === "session" && current.type === "home"
-      const switchedSession =
-        current.type === "session" &&
-        (previous.type !== "session" || previous.sessionID !== current.sessionID)
+      const before = previous
       previous = current
 
-      const rpc = context.client.rpc(SfxRpc)
-      if (becameHome) {
-        void rpc.newSession({}).catch(() => {})
-      } else if (switchedSession && current.type === "session") {
-        void rpc.sessionSwitched({ sessionID: current.sessionID }).catch(() => {})
+      if (before.type === "session" && current.type === "home") {
+        playOpening()
+      } else if (
+        current.type === "session" &&
+        (before.type !== "session" || before.sessionID !== current.sessionID)
+      ) {
+        switchedTo(current.sessionID)
       }
-    }, 100)
-    timer.unref()
+    }, ROUTE_POLL_MS)
+    routeTimer.unref()
 
-    return () => clearInterval(timer)
+    return async () => {
+      clearInterval(routeTimer)
+      unsubscribe.forEach((off) => off())
+      if (promptTimer) {
+        clearTimeout(promptTimer)
+        promptTimer = null
+      }
+      await controller.dispose()
+    }
   },
 })

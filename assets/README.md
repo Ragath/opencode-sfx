@@ -1,6 +1,6 @@
 # Bundled Audio Assets
 
-This directory contains Warcraft sound clips used by `opencode-sfx`. On first bootstrap, the plugin copies this entire `assets/` tree into the user sound root.
+This directory contains Warcraft sound clips used by `opencode-sfx`, grouped by event folder. On first bootstrap, the plugin copies each event folder's clips into the matching folder under the user's sound root.
 
 Source pages:
 
@@ -9,16 +9,11 @@ Source pages:
 
 Included files:
 
-- `peon/PeonReady1.ogg`
-- `peon/PeonYes1.ogg`
-- `peon/PeonYes3.ogg`
-- `peon/PeonYes4.ogg`
-- `peon/PeonWhat3.ogg`
-- `peon/PeonWhat4.ogg`
-- `peon/PeonBuildingComplete1.ogg`
-- `peasant/PeasantReady1.ogg`
-- `peasant/PeasantYes3.ogg`
-- `peasant/PeasantWhat3.ogg`
-- `peasant/PeasantYes4.ogg`
+- `notification/`: `PeasantWhat3.ogg`, `PeonWhat3.ogg`
+- `permission/`: `PeasantWhat3.ogg`, `PeonPissed3.ogg`, `PeonWhat4.ogg`, `VO_60_GAR_HORDE_PEON_02.ogg`
+- `promptSubmit/`: `PeasantYes3.ogg`, `PeonYes1.ogg`, `PeonYes3.ogg`, `PeonYes4.ogg`, `PeonYesAttack1.ogg`, `VO_60_GAR_HORDE_PEON_04.ogg`
+- `sessionCreated/`: `PeasantReady1.ogg`, `PeonWhat2.ogg`, `PeonYes4.ogg`, `VO_60_GAR_ALLIANCE_WORKER_09.ogg`
+- `sessionStart/`: `PeasantReady1.ogg`, `PeonYes4.ogg`
+- `stop/`: `PeasantYes4.ogg`, `PeonBuildingComplete1.ogg`, `VO_60_GAR_ALLIANCE_WORKER_03.ogg`, `VO_60_GAR_ALLIANCE_WORKER_06.ogg`, `VO_60_GAR_ALLIANCE_WORKER_07.ogg`, `VO_60_GAR_ALLIANCE_WORKER_08.ogg`
 
 These assets are third-party game audio and are not distributed under this repository's MIT license.
