@@ -671,6 +671,7 @@ export const WarcraftSfxPlugin = Plugin.define({
       // server event is delivered to all location instances. Skip while any
       // instance is playing so sounds never overlap or duplicate.
       if (sharedPlayerState.current) {
+        debugPlay(`skip ${eventName} busy`)
         return false
       }
 
@@ -896,6 +897,9 @@ export const WarcraftSfxPlugin = Plugin.define({
             const { sessionID, status } = event.data
 
             if (status.type === "idle") {
+              debugPlay(
+                `event session.status idle active=${activeSessions.has(sessionID)}`
+              )
               if (activeSessions.has(sessionID)) {
                 activeSessions.delete(sessionID)
                 play("stop")
@@ -909,6 +913,7 @@ export const WarcraftSfxPlugin = Plugin.define({
           }
 
           if (event.type === "session.execution.failed") {
+            debugPlay("event session.execution.failed")
             play("notification")
             continue
           }
