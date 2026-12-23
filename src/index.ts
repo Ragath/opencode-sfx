@@ -738,6 +738,20 @@ export const WarcraftSfxPlugin = Plugin.define({
             continue
           }
 
+          // /new (and /clear) opens a fresh session screen before the first
+          // message: play sessionCreated at opening, then suppress that
+          // session's lazy session.created at its first prompt.
+          if (
+            event.type === "tui.command.execute" &&
+            (event.data.command === "session.new" ||
+              event.data.command === "session.clear")
+          ) {
+            if (play("sessionCreated")) {
+              suppressNextSessionCreated = true
+            }
+            continue
+          }
+
           // Switching to a session to make it active. tui.session.select is
           // published for external/GUI selection; TUI-internal navigation does
           // not publish it, but focusing an unread session publishes
@@ -752,10 +766,15 @@ export const WarcraftSfxPlugin = Plugin.define({
           }
 
           if (event.type === "session.created") {
-            if (suppressNextSessionCreated) {
+            // Suppress only the lazy duplicate that coincides with the
+            // first prompt (held timer pending). An eager creation with
+            // no prompt pending (e.g. /new in clients that create the
+            // session immediately) is a genuine opening: play it.
+            if (suppressNextSessionCreated && pendingPromptSubmitTimer) {
               suppressNextSessionCreated = false
               continue
             }
+            suppressNextSessionCreated = false
 
             // New session's first prompt: sessionCreated replaces the held
             // promptSubmit sound for that prompt. On an inactive instance
