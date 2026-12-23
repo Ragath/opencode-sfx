@@ -68,10 +68,20 @@ const SUPPORTED_AUDIO_EXTENSIONS = new Set([".ogg", ".wav", ".mp3"])
 // active instance; other sounds are unrestricted. The registry is
 // process-wide (globalThis + Symbol.for) because a second copy of the plugin
 // can be a second module instance.
+//
+// Server events are broadcast to every location instance (one setup per
+// workspace directory), so per-instance playback tracking lets each instance
+// spawn its own clip for the same event — e.g. five overlapping notification
+// sounds for one error. The currently playing clip is therefore tracked
+// process-wide as well: whichever instance spawns first wins, the rest skip.
 const ACTIVE_INSTANCES_KEY = Symbol.for("opencode-sfx.active-instances")
 const activeInstances: Set<string> = (
   globalThis as Record<symbol, Set<string> | undefined>
 )[ACTIVE_INSTANCES_KEY] ??= new Set<string>()
+const ACTIVE_PLAYER_KEY = Symbol.for("opencode-sfx.active-player")
+const sharedPlayerState: { current: ChildProcess | null } = (
+  globalThis as Record<symbol, { current: ChildProcess | null } | undefined>
+)[ACTIVE_PLAYER_KEY] ??= { current: null }
 // prompt.submit arrives just before session.created for a new session's
 // first prompt; hold the prompt sound briefly so sessionCreated can win.
 const PROMPT_SUBMIT_HOLD_MS = 200
@@ -600,9 +610,9 @@ export const WarcraftSfxPlugin = Plugin.define({
     const soundSets = resolveEventSoundSets(eventFolders)
     const { player, warning } = resolvePlayer(config)
     const missingSoundWarnings = new Set<SoundEvent>()
-    // Playback is tracked per instance: this setup only knows about clips
-    // it started itself.
-    let activePlayer: ChildProcess | null = null
+    // The clip this setup spawned (for cleanup); whether any clip is
+    // playing is tracked process-wide in sharedPlayerState.
+    let spawnedPlayer: ChildProcess | null = null
     let suppressNextSessionCreated = false
     let pendingPromptSubmitTimer: ReturnType<typeof setTimeout> | null = null
     const locationKey = `${ctx.location.directory}\0${ctx.location.workspaceID ?? ""}`
@@ -657,9 +667,10 @@ export const WarcraftSfxPlugin = Plugin.define({
       }
 
       // Several events can fire in the same burst at session start
-      // (sessionStart, session.created, the first prompt.submit).
-      // Skip while a clip is playing so sounds never overlap.
-      if (activePlayer) {
+      // (sessionStart, session.created, the first prompt.submit), and every
+      // server event is delivered to all location instances. Skip while any
+      // instance is playing so sounds never overlap or duplicate.
+      if (sharedPlayerState.current) {
         return false
       }
 
@@ -687,12 +698,16 @@ export const WarcraftSfxPlugin = Plugin.define({
       const child = spawn(player.command, playerInvocation, {
         stdio: "ignore",
       })
-      activePlayer = child
+      spawnedPlayer = child
+      sharedPlayerState.current = child
       debugPlay(`play ${eventName} ${basename(soundPath)}`)
 
       const clearActivePlayer = () => {
-        if (activePlayer === child) {
-          activePlayer = null
+        if (sharedPlayerState.current === child) {
+          sharedPlayerState.current = null
+        }
+        if (spawnedPlayer === child) {
+          spawnedPlayer = null
         }
       }
 
@@ -710,6 +725,22 @@ export const WarcraftSfxPlugin = Plugin.define({
 
       child.unref()
       return true
+    }
+
+    // Hold briefly: if this is a new session's first prompt, its
+    // session.created follows within milliseconds and should play instead of
+    // promptSubmit (handled in the event loop below). The pending-timer guard
+    // also dedupes the triggers that can both fire for one prompt (the TUI
+    // command event on clients that publish it, and the server-side
+    // session.inbox.enqueued user item).
+    const handlePromptSubmit = (): void => {
+      if (!pendingPromptSubmitTimer) {
+        pendingPromptSubmitTimer = setTimeout(() => {
+          pendingPromptSubmitTimer = null
+          play("promptSubmit")
+        }, PROMPT_SUBMIT_HOLD_MS)
+        pendingPromptSubmitTimer.unref()
+      }
     }
 
     // OpenCode creates the initial session lazily on the first prompt, so
@@ -763,6 +794,7 @@ export const WarcraftSfxPlugin = Plugin.define({
             "session.viewed",
             "session.created",
             "session.status",
+            "session.inbox.enqueued",
             "session.execution.failed",
             "permission.asked",
           ],
@@ -771,16 +803,33 @@ export const WarcraftSfxPlugin = Plugin.define({
             event.type === "tui.command.execute" &&
             event.data.command === "prompt.submit"
           ) {
-            // Hold briefly: if this is a new session's first prompt, its
-            // session.created follows within milliseconds and should play
-            // instead of promptSubmit (handled below).
-            if (!pendingPromptSubmitTimer) {
-              pendingPromptSubmitTimer = setTimeout(() => {
-                pendingPromptSubmitTimer = null
-                play("promptSubmit")
-              }, PROMPT_SUBMIT_HOLD_MS)
-              pendingPromptSubmitTimer.unref()
-            }
+            debugPlay("event tui.command.execute prompt.submit")
+            handlePromptSubmit()
+            continue
+          }
+
+          // prompt.submit is a TUI-local command: TUI-internal execution does
+          // not publish it to the server event bus, so server plugins never
+          // see it. The server-side equivalent of a submitted prompt is a
+          // user item landing in the session inbox. Subagent sessions also
+          // enqueue user items; only root sessions (no parentID) count as
+          // prompts the user submitted. If the lookup fails, fall back to
+          // treating it as a prompt.
+          if (
+            event.type === "session.inbox.enqueued" &&
+            event.data.item.type === "user"
+          ) {
+            const { sessionID } = event.data
+            void (async () => {
+              try {
+                const info = await ctx.session.get({ sessionID })
+                if (info?.parentID) {
+                  return
+                }
+              } catch {}
+              debugPlay("event session.inbox.enqueued user")
+              handlePromptSubmit()
+            })()
             continue
           }
 
@@ -884,8 +933,13 @@ export const WarcraftSfxPlugin = Plugin.define({
         clearTimeout(pendingPromptSubmitTimer)
         pendingPromptSubmitTimer = null
       }
-      activePlayer?.kill()
-      activePlayer = null
+      if (spawnedPlayer) {
+        if (sharedPlayerState.current === spawnedPlayer) {
+          sharedPlayerState.current = null
+        }
+        spawnedPlayer.kill()
+        spawnedPlayer = null
+      }
       if (isActiveInstance) {
         activeInstances.delete(locationKey)
       }
