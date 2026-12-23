@@ -68,4 +68,4 @@ To change default out-of-box sounds, update files under `assets/` (especially ev
 - Preserve non-recursive event folder scanning behavior.
 - Validate changes with:
   - `npm run typecheck`
-  - `npm run build`
+  - `npm run build:dist`
