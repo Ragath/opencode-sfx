@@ -2,6 +2,7 @@ import { Plugin } from "@opencode/plugin"
 import { SfxRpc } from "./rpc.js"
 import { spawn, spawnSync, type ChildProcess } from "node:child_process"
 import {
+  appendFileSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -11,7 +12,7 @@ import {
   type Dirent,
 } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, extname, isAbsolute, join, resolve } from "node:path"
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 type SoundEvent =
@@ -49,6 +50,7 @@ interface ResolvePlayerResult {
 const SERVICE_NAME = "opencode-sfx"
 const CONFIG_DIR = join(homedir(), ".config", "opencode")
 const CONFIG_PATH = join(CONFIG_DIR, "opencode-sfx.json")
+const PLAY_LOG_PATH = join(CONFIG_DIR, "opencode-sfx-plays.log")
 const DEFAULT_SOUND_ROOT = join(CONFIG_DIR, "opencode-sfx", "sounds")
 const SOUND_EVENTS: SoundEvent[] = [
   "sessionStart",
@@ -621,6 +623,17 @@ export const WarcraftSfxPlugin = Plugin.define({
       }
     }
 
+    // Diagnostics: one line per setup/spawn in ~/.config/opencode/opencode-sfx-plays.log
+    const debugPlay = (message: string) => {
+      try {
+        appendFileSync(
+          PLAY_LOG_PATH,
+          `${new Date().toISOString()} loc=${ctx.location.directory} active=${isActiveInstance} ${message}\n`
+        )
+      } catch {}
+    }
+    debugPlay("setup")
+
     for (const entry of [...warnings, ...directoryWarnings]) {
       log("warn", entry)
     }
@@ -675,6 +688,7 @@ export const WarcraftSfxPlugin = Plugin.define({
         stdio: "ignore",
       })
       activePlayer = child
+      debugPlay(`play ${eventName} ${basename(soundPath)}`)
 
       const clearActivePlayer = () => {
         if (activePlayer === child) {
