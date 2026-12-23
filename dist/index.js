@@ -493,10 +493,20 @@ export const WarcraftSfxPlugin = Plugin.define({
             // Several events can fire in the same burst at session start
             // (sessionStart, session.created, the first prompt.submit), and every
             // server event is delivered to all location instances. Skip while any
-            // instance is playing so sounds never overlap or duplicate.
+            // instance is playing so sounds never overlap or duplicate — except
+            // notification: a fast execution failure lands while the promptSubmit
+            // clip is still playing, and dropping the error sound is worse than
+            // cutting the prompt clip off.
             if (sharedPlayerState.current) {
-                debugPlay(`skip ${eventName} busy`);
-                return false;
+                if (eventName === "notification") {
+                    debugPlay("preempt notification");
+                    sharedPlayerState.current.kill();
+                    sharedPlayerState.current = null;
+                }
+                else {
+                    debugPlay(`skip ${eventName} busy`);
+                    return false;
+                }
             }
             let soundPath = pickSoundPath(eventName, soundSets, lastPlayedIndices);
             while (soundPath && !existsSync(soundPath)) {
